@@ -1,80 +1,106 @@
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageFilter
 import pyfiglet
 import argparse
 import random
+import colorsys
 
-# Parse command-line arguments
-parser = argparse.ArgumentParser(description="Generate ASCII art image.")
-parser.add_argument("--res", type=str, help="Image resolution (widthxheight)")
-parser.add_argument("--font", type=str, help="FIGlet font name")
-parser.add_argument("--fontsize", type=int, help="Font size")
-parser.add_argument("--color", action="store_true", help="Randomly color the text with gradients")
-parser.add_argument("--output", type=str, help="Output filename")
-parser.add_argument("message", type=str, help="Text message for ASCII art")
+# Parse arguments
+parser = argparse.ArgumentParser(description="Generate ASCII neon art.")
+parser.add_argument("--res", type=str, required=True, help="widthxheight")
+parser.add_argument("--font", type=str, default="slant")
+parser.add_argument("--fontsize", type=int)
+parser.add_argument("--color", action="store_true")
+parser.add_argument("--output", type=str, required=True)
+parser.add_argument("message", type=str)
 args = parser.parse_args()
 
-# Process resolution argument
-image_width, image_height = map(int, args.res.split('x'))
-image_size = (image_width, image_height)
+# Handle \n
+message = args.message.replace("\\n", "\n")
 
-# Settings
-output_filename = args.output
-font_name = args.font
-font_size = args.fontsize
-
-# Generate ASCII art text
-font = pyfiglet.Figlet(font=font_name)
-ascii_text = font.renderText(args.message)
-
-# Calculate font size based on image resolution if not provided
-if font_size is None:
-    font_size = min(image_width // len(ascii_text.split('\n')[0]), image_height // len(ascii_text.split('\n')))
-
-# Create a new image with a black background
-image = Image.new("RGB", image_size, (0, 0, 0))
+# Resolution
+W, H = map(int, args.res.split('x'))
+image = Image.new("RGB", (W, H), (0, 0, 0))
 draw = ImageDraw.Draw(image)
 
-# Load a font
-font_path = "FreeMono.ttf"  # Replace with the path to a TrueType font file
+# ASCII text
+fig = pyfiglet.Figlet(font=args.font)
+ascii_text = fig.renderText(message)
+lines = ascii_text.split('\n')
+
+# Font
+font_path = "FreeMono.ttf"
+font_size = args.fontsize or min(
+    W // max(len(line) for line in lines if line),
+    H // len(lines)
+)
 font = ImageFont.truetype(font_path, font_size)
 
-# Calculate dimensions of the text
-text_width, text_height = draw.textsize(ascii_text, font=font)
+# Layout
+def text_size(text):
+    b = draw.textbbox((0, 0), text, font=font)
+    return b[2]-b[0], b[3]-b[1]
 
-# Calculate text position to center it in the image
-x = (image_size[0] - text_width) // 2
-y = (image_size[1] - text_height) // 2
+max_w = max(text_size(line)[0] for line in lines if line)
+total_h = sum(text_size(line)[1] for line in lines)
 
-# Draw white ASCII art on the black background
+x0 = (W - max_w) // 2
+y0 = (H - total_h) // 2
 
-# Adjust x position based on the maximum width of each line
-max_line_width = max(draw.textsize(line, font=font)[0] for line in ascii_text.split('\n'))
-x = (image_size[0] - max_line_width) // 2
+# Neon color
+def neon_color():
+    h = random.random()
+    r, g, b = colorsys.hsv_to_rgb(h, 1.0, 1.0)
+    return (int(r*255), int(g*255), int(b*255))
 
 if args.color:
-    colors = [tuple(random.randint(0, 255) for _ in range(3)) for _ in range(len(ascii_text.split('\n')))]
-    for line, color in zip(ascii_text.split('\n'), colors):
-        line_width, line_height = draw.textsize(line, font=font)
-        line_x = x + (max_line_width - line_width) // 2
-        char_x = line_x  # Initialize char_x for each line
-        for char in line:
-            char_width = draw.textsize(char, font=font)[0]
-            char_y = y + (line_height - font.getsize(char)[1]) // 2
-            draw.text((char_x, char_y), char, font=font, fill=color)
-            char_x += char_width  # Move char_x by char_width for the next character
-        y += line_height
+    # Precompute ONE color per line
+    line_colors = [neon_color() for _ in lines]
+
+    # Glow layer
+    glow = Image.new("RGB", (W, H), (0, 0, 0))
+    glow_draw = ImageDraw.Draw(glow)
+
+    y = y0
+
+    # --- GLOW PASS ---
+    for line, color in zip(lines, line_colors):
+        lw, lh = text_size(line)
+        x = x0 + (max_w - lw) // 2
+
+        for dx in range(-2, 3):
+            for dy in range(-2, 3):
+                glow_draw.text((x+dx, y+dy), line, font=font, fill=color)
+
+        y += lh
+
+    glow = glow.filter(ImageFilter.GaussianBlur(4))
+
+    # Blend (reduced so text stays visible)
+    image = Image.blend(image, glow, 0.6)
+    draw = ImageDraw.Draw(image)
+
+    # --- SHARP TEXT PASS ---
+    y = y0
+    for line, color in zip(lines, line_colors):
+        lw, lh = text_size(line)
+        x = x0 + (max_w - lw) // 2
+
+        # Draw colored text
+        draw.text((x, y), line, font=font, fill=color)
+
+        # Optional: subtle white core for crispness
+        draw.text((x, y), line, font=font, fill=(255, 255, 255))
+
+        y += lh
+
 else:
-    for line in ascii_text.split('\n'):
-       line_width, line_height = draw.textsize(line, font=font)
-    
-       # Adjust x position based on the maximum width of each line
-       line_x = x + (max_line_width - line_width) // 2
-    
-       draw.text((line_x, y), line, font=font, fill=(255, 255, 255))
-       y += line_height
+    y = y0
+    for line in lines:
+        lw, lh = text_size(line)
+        x = x0 + (max_w - lw) // 2
+        draw.text((x, y), line, font=font, fill=(255, 255, 255))
+        y += lh
 
-
-# Save the image as BMP
-image.save(output_filename)
-
-print(f"Image saved as {output_filename}")
+# Save
+image.save(args.output)
+print("Saved:", args.output)
